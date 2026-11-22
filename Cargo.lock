@@ -516,7 +516,7 @@ dependencies = [
 [[package]]
 name = "sema"
 version = "0.1.2"
-source = "git+file:///git/worktrees/memory-sema-7r80-4ddabc?rev=0161c3cb55a14036625acebfc447c6ea515a6b12#0161c3cb55a14036625acebfc447c6ea515a6b12"
+source = "git+file:///git/worktrees/memory-sema-7r80-4ddabc?rev=1f7d75c2ad81cc9ef11ba75b790157065f988d7a#1f7d75c2ad81cc9ef11ba75b790157065f988d7a"
 dependencies = [
  "redb",
  "rkyv",

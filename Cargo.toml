@@ -15,7 +15,7 @@ path = "src/lib.rs"
 [dependencies]
 blake3 = "1"
 rkyv = { version = "0.8", default-features = false, features = ["std", "bytecheck", "little_endian", "pointer_width_32", "unaligned"] }
-sema = { git = "file:///git/worktrees/memory-sema-7r80-4ddabc", rev = "0161c3cb55a14036625acebfc447c6ea515a6b12" }
+sema = { git = "file:///git/worktrees/memory-sema-7r80-4ddabc", rev = "1f7d75c2ad81cc9ef11ba75b790157065f988d7a" }
 signal-sema = { git = "https://github.com/LiGoldragon/signal-sema.git", rev = "4f3a24e6677ab9d200672851016c4c760c1e36e8", default-features = false }
 thiserror = "2"
 
