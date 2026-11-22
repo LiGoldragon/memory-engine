@@ -917,7 +917,8 @@ fn guarded_replace_is_ordered_with_ordinary_mutation() {
 fn guarded_replace_refuses_while_staging_is_engaged() {
     use sema_engine::atomic::ConditionalReplaceOutcome as Outcome;
     let fixture = EngineFixture::new();
-    let mut engine = fixture.open_engine();
+    let mut engine = Engine::open(EngineOpen::new(fixture.database_path(), SchemaVersion::new(1)).with_versioning(
+        sema_engine::VersioningPolicy::new(sema_engine::VersionedStoreName::new("staging-witness")))).unwrap();
     let table = engine.register_table(fixture.toy_descriptor()).unwrap();
     let before = ToyRecord::new("key", "before");
     engine.assert(Assertion::new(table, before.clone())).unwrap();
