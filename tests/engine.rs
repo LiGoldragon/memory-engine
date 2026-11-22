@@ -948,3 +948,65 @@ fn guarded_replace_reports_durable_commit_when_later_maintenance_fails() {
     assert_eq!(engine.versioned_commit_log().unwrap().len(), 2);
     assert_eq!(engine.unshipped_outbox().unwrap().len(), 2);
 }
+
+// A test record whose encoding can fail inside the storage write body.
+struct RefuseTestEncoding;
+impl rkyv::with::ArchiveWith<u32> for RefuseTestEncoding {
+    type Archived = <u32 as rkyv::Archive>::Archived;
+    type Resolver = <u32 as rkyv::Archive>::Resolver;
+    fn resolve_with(field: &u32, resolver: Self::Resolver, out: rkyv::Place<Self::Archived>) {
+        rkyv::Archive::resolve(field, resolver, out)
+    }
+}
+impl<S: rkyv::rancor::Fallible + ?Sized> rkyv::with::SerializeWith<u32, S> for RefuseTestEncoding
+where S::Error: rkyv::rancor::Source {
+    fn serialize_with(field: &u32, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
+        if *field == 2 {
+            return Err(<S::Error as rkyv::rancor::Source>::new(std::io::Error::other("test encoding failure")));
+        }
+        rkyv::Serialize::serialize(field, serializer)
+    }
+}
+impl<D: rkyv::rancor::Fallible + ?Sized> rkyv::with::DeserializeWith<<u32 as rkyv::Archive>::Archived, u32, D> for RefuseTestEncoding {
+    fn deserialize_with(field: &<u32 as rkyv::Archive>::Archived, deserializer: &mut D) -> Result<u32, D::Error> {
+        rkyv::Deserialize::deserialize(field, deserializer)
+    }
+}
+#[derive(Archive, RkyvSerialize, RkyvDeserialize, Debug, Clone, PartialEq, Eq)]
+#[rkyv(derive(Debug))]
+struct EncodingWitness {
+    key: String,
+    #[rkyv(with = RefuseTestEncoding)]
+    value: u32,
+}
+impl EngineRecord for EncodingWitness {
+    fn record_key(&self) -> RecordKey { RecordKey::new(self.key.clone()) }
+}
+#[derive(Default)]
+struct EncodingEvents(std::sync::Mutex<usize>);
+impl sema_engine::SubscriptionSink<EncodingWitness> for EncodingEvents {
+    fn delivery_mode(&self) -> sema_engine::SubscriptionDeliveryMode { sema_engine::SubscriptionDeliveryMode::Inline }
+    fn deliver(&self, event: sema_engine::SubscriptionEvent<EncodingWitness>) -> Result<(), sema_engine::SinkError> {
+        if matches!(event, sema_engine::SubscriptionEvent::Delta(_)) { *self.0.lock().unwrap() += 1; }
+        Ok(())
+    }
+}
+#[test]
+fn guarded_replace_encoding_failure_aborts_without_row_history_or_event() {
+    use sema_engine::atomic::ConditionalReplaceOutcome as Outcome;
+    let fixture = EngineFixture::new();
+    let mut engine = fixture.open_engine();
+    let table = engine.register_table(TableDescriptor::new(TableName::new("encoding_witness"), FamilyName::new("encoding-witness"), SchemaHash::for_label("encoding-witness-v1"))).unwrap();
+    let before = EncodingWitness { key: "key".into(), value: 1 };
+    engine.assert(Assertion::new(table, before.clone())).unwrap();
+    let events = std::sync::Arc::new(EncodingEvents::default());
+    engine.subscribe(QueryPlan::all(table), events.clone()).unwrap();
+    let sequence = engine.current_commit_sequence().unwrap();
+    let history = engine.commit_log().unwrap().len();
+    let outcome = engine.conditional_replace(table, before.clone(), EncodingWitness { key: "key".into(), value: 2 });
+    assert!(matches!(outcome, Outcome::Aborted(sema_engine::Error::Sema(sema_engine::StorageKernelError::RkyvEncode { .. }))));
+    assert_eq!(engine.match_records(QueryPlan::all(table)).unwrap().records(), &[before]);
+    assert_eq!(engine.current_commit_sequence().unwrap(), sequence);
+    assert_eq!(engine.commit_log().unwrap().len(), history);
+    assert_eq!(*events.0.lock().unwrap(), 0);
+}
