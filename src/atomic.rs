@@ -934,6 +934,9 @@ impl Engine {
         let guard = self.write_guard();
         let prepare = || -> Result<_> {
             self.ensure_atomic_registered(&table)?;
+            if self.staging_guard().is_some() {
+                return Err(Error::StagedChangeUnsupported { table: table.name().as_str().to_owned() });
+            }
             let sequence = self.next_commit_sequence()?;
             let snapshot = self.next_snapshot()?;
             let entry = CommitLogEntry::single(sequence, snapshot, CommitLogOperation::new(
