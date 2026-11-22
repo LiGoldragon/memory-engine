@@ -912,3 +912,39 @@ fn guarded_replace_is_ordered_with_ordinary_mutation() {
         other => panic!("unexpected outcome: {other:?}"),
     }
 }
+
+#[test]
+fn guarded_replace_refuses_while_staging_is_engaged() {
+    use sema_engine::atomic::ConditionalReplaceOutcome as Outcome;
+    let fixture = EngineFixture::new();
+    let mut engine = fixture.open_engine();
+    let table = engine.register_table(fixture.toy_descriptor()).unwrap();
+    let before = ToyRecord::new("key", "before");
+    engine.assert(Assertion::new(table, before.clone())).unwrap();
+    let sequence = engine.current_commit_sequence().unwrap();
+    engine.begin_staged_group().unwrap();
+    assert!(matches!(engine.conditional_replace(table, before.clone(), ToyRecord::new("key", "after")), Outcome::Aborted(sema_engine::Error::StagedChangeUnsupported { .. })));
+    assert_eq!(engine.current_commit_sequence().unwrap(), sequence);
+    assert_eq!(engine.match_records(QueryPlan::all(table)).unwrap().records(), &[before]);
+}
+
+#[test]
+fn guarded_replace_reports_durable_commit_when_later_maintenance_fails() {
+    use sema_engine::atomic::ConditionalReplaceOutcome as Outcome;
+    use sema_engine::{VersionedHistoryRetention, VersionedRecoveryTopology, VersionedStoreName, VersioningPolicy};
+    let fixture = EngineFixture::new();
+    let mut engine = Engine::open(EngineOpen::new(fixture.database_path(), SchemaVersion::new(1)).with_versioning(
+        VersioningPolicy::new(VersionedStoreName::new("witness"))
+            .with_recovery_topology(VersionedRecoveryTopology::Mirror)
+            .with_retention(VersionedHistoryRetention::new(1)))).unwrap();
+    let table = engine.register_table(fixture.toy_descriptor()).unwrap();
+    let before = ToyRecord::new("key", "before");
+    let after = ToyRecord::new("key", "after");
+    engine.assert(Assertion::new(table, before.clone())).unwrap();
+    let outcome = engine.conditional_replace(table, before, after.clone());
+    assert!(matches!(outcome, Outcome::Committed { maintenance: Some(sema_engine::Error::HistoryCompactionUnacknowledged { .. }), .. }));
+    assert_eq!(engine.match_records(QueryPlan::all(table)).unwrap().records(), &[after]);
+    assert_eq!(engine.current_commit_sequence().unwrap(), CommitSequence::new(2));
+    assert_eq!(engine.versioned_commit_log().unwrap().len(), 2);
+    assert_eq!(engine.unshipped_outbox().unwrap().len(), 2);
+}
