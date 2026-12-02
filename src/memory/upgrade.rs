@@ -80,7 +80,9 @@ impl MemoryUpgrades for Engine {
             Err(error) => return failed(StoragePhase::Admission, error),
         };
         let name = *descriptor.name();
-        let stored = match self.family_registration_state(&descriptor.family_identity()) {
+        let stored = match self
+            .family_registration_state(&descriptor.family_identity(), crate::FamilyKeying::Domain)
+        {
             Ok(FamilyRegistration::Existing) => {
                 return UpgradeOutcome::AlreadyCurrent(TableReference::new(name));
             }

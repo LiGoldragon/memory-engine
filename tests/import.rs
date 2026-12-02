@@ -283,6 +283,80 @@ fn import_restores_the_normal_query_surface_counters_chain_and_tombstones() {
 }
 
 #[test]
+fn import_preserves_identified_high_watermark_through_live_and_retracted_suffix_rows() {
+    let fixture = Fixture::new();
+    let (mut source, checkpoint, _initial_suffix) =
+        fixture.populated_export("source-high-watermark");
+    let source_tallies = source
+        .register_identified_table(fixture.tally_descriptor())
+        .expect("source tallies re-register");
+    let three = source
+        .assert_identified(IdentifiedAssertion::new(
+            source_tallies,
+            Tally::new("three"),
+        ))
+        .expect("assert three");
+    let four = source
+        .assert_identified(IdentifiedAssertion::new(source_tallies, Tally::new("four")))
+        .expect("assert four");
+    assert_eq!(three.identifier().value(), 3);
+    assert_eq!(four.identifier().value(), 4);
+    source
+        .retract_identified(IdentifiedRetraction::new(source_tallies, four.identifier()))
+        .expect("retract four");
+    let suffix = source
+        .versioned_replay_from_sequence(checkpoint.metadata().covered().last().next())
+        .expect("suffix rereads");
+
+    let mut target = fixture.open_store("target-high-watermark", "restore-witness");
+    let mut session = target.begin_import().expect("import session mints");
+    session
+        .ingest_checkpoint(checkpoint)
+        .expect("checkpoint ingests");
+    session.ingest_suffix(suffix);
+    session.commit(&Families::new()).expect("import commits");
+    let target_tallies = target
+        .register_identified_table(fixture.tally_descriptor())
+        .expect("target tallies register");
+
+    let source_rows = source
+        .match_identified(IdentifiedQueryPlan::all(source_tallies))
+        .expect("source rows read");
+    let target_rows = target
+        .match_identified(IdentifiedQueryPlan::all(target_tallies))
+        .expect("target rows read");
+    assert_eq!(source_rows.records(), target_rows.records());
+    assert!(source_rows.records().iter().any(|row| {
+        row.identifier() == three.identifier() && row.value() == &Tally::new("three")
+    }));
+    assert!(
+        !source_rows
+            .records()
+            .iter()
+            .any(|row| row.identifier() == four.identifier())
+    );
+
+    let source_five = source
+        .assert_identified(IdentifiedAssertion::new(source_tallies, Tally::new("five")))
+        .expect("source allocates five");
+    let target_five = target
+        .assert_identified(IdentifiedAssertion::new(target_tallies, Tally::new("five")))
+        .expect("target allocates five");
+    assert_eq!(source_five.identifier().value(), 5);
+    assert_eq!(target_five.identifier(), source_five.identifier());
+    assert_eq!(
+        source
+            .match_identified(IdentifiedQueryPlan::all(source_tallies))
+            .expect("source final rows")
+            .records(),
+        target
+            .match_identified(IdentifiedQueryPlan::all(target_tallies))
+            .expect("target final rows")
+            .records(),
+    );
+}
+
+#[test]
 fn import_requires_a_fresh_store() {
     let fixture = Fixture::new();
     let mut used = fixture.open_store("used", "restore-witness");

@@ -722,7 +722,7 @@ rec {
       };
       "memory-engine" = rec {
         crateName = "memory-engine";
-        version = "0.20.0";
+        version = "0.20.1";
         edition = "2024";
         src = lib.cleanSourceWith { filter = sourceFilter;  src = ./.; };
         libName = "memory_engine";

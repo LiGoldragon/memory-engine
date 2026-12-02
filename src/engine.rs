@@ -204,10 +204,19 @@ impl Engine {
         // rows. Open is single-threaded, so this is the only writer.
         let policy = Self::validated_versioning_policy(&storage, request.versioning_policy())?;
         let mut catalog = Catalog::new(registrations);
-        let mut declared = Vec::new();
+        let mut declared: Vec<(FamilyKeying, TableName, TableRegistration)> = Vec::new();
         for declaration in request.families() {
             if let Some(registration) = catalog.admit(declaration)? {
                 declared.push((declaration.keying(), declaration.table(), registration));
+            } else {
+                // A duplicate in this request has no durable row yet. Its
+                // first declaration is as binding as a persisted registration.
+                let table = declaration.table();
+                let stored = match declared.iter().find(|(_, name, _)| *name == table) {
+                    Some((keying, _, _)) => *keying,
+                    None => Self::registered_keying(&storage, declaration.identity())?,
+                };
+                stored.validate(declaration.keying(), table.as_str())?;
             }
         }
         Self::persist_open(
@@ -249,7 +258,7 @@ impl Engine {
             >,
     {
         let name = *descriptor.name();
-        match self.family_registration_state(&descriptor.family_identity()) {
+        match self.family_registration_state(&descriptor.family_identity(), FamilyKeying::Domain) {
             Ok(FamilyRegistration::Existing) => {}
             Ok(FamilyRegistration::New(registration)) => {
                 self.storage.write(|transaction| {
@@ -403,7 +412,9 @@ impl Engine {
         descriptor: IdentifiedTableDescriptor<RecordValue>,
     ) -> Result<IdentifiedTableReference<RecordValue>> {
         let name = *descriptor.name();
-        match self.family_registration_state(&descriptor.family_identity())? {
+        match self
+            .family_registration_state(&descriptor.family_identity(), FamilyKeying::Identified)?
+        {
             FamilyRegistration::Existing => {}
             FamilyRegistration::New(registration) => {
                 let counter_key = name.identified_counter_key();
@@ -2088,16 +2099,19 @@ impl Engine {
             .map(|identity| TableRegistration::new(identity.clone()))
             .collect();
 
+        let mut counters = metadata
+            .family_inventory()
+            .identified_counters()
+            .iter()
+            .map(|counter| (counter.counter_key(), counter.next_identifier()))
+            .collect();
+        Self::advance_identified_counters(&mut counters, &suffix);
         self.storage.write(|transaction| {
             for registration in &registrations {
                 CATALOG.insert(transaction, registration.table_name(), registration)?;
             }
-            for counter in metadata.family_inventory().identified_counters() {
-                IDENTIFIED_COUNTERS.insert(
-                    transaction,
-                    counter.counter_key(),
-                    &counter.next_identifier(),
-                )?;
+            for (key, next) in &counters {
+                IDENTIFIED_COUNTERS.insert(transaction, key.clone(), next)?;
             }
             CHECKPOINTS.insert(transaction, metadata.sequence().value(), &metadata)?;
             for segment in checkpoint.segments() {
@@ -2499,19 +2513,8 @@ impl Engine {
             .expect("a verified non-empty group has a last entry");
         let final_sequence = last_entry.commit_sequence();
         let final_snapshot = last_entry.snapshot();
-        let mut identified_advances: HashMap<String, u64> = HashMap::new();
-        for entry in group.entries() {
-            for operation in entry.operations() {
-                if operation.operation() == SemaOperation::Assert
-                    && let Some(crate::RecordKey::Identifier(identifier)) = operation.key()
-                {
-                    identified_advances.insert(
-                        operation.family().identified_counter_key(),
-                        identifier.next().value(),
-                    );
-                }
-            }
-        }
+        let mut identified_advances = HashMap::new();
+        Self::advance_identified_counters(&mut identified_advances, group.entries());
         let counts = self.log_counts()?;
         let completes_compaction = self
             .compaction_intent()?
@@ -3446,11 +3449,56 @@ impl Engine {
         })?)
     }
 
+    /// Restore allocation history, not just the surviving records. An
+    /// identifier remains consumed even when a later entry retracts it.
+    fn advance_identified_counters(
+        counters: &mut HashMap<String, u64>,
+        entries: &[VersionedCommitLogEntry],
+    ) {
+        for entry in entries {
+            for operation in entry.operations() {
+                if operation.operation() == SemaOperation::Assert
+                    && let Some(RecordKey::Identifier(identifier)) = operation.key()
+                {
+                    let next = identifier.next().value();
+                    counters
+                        .entry(operation.family().identified_counter_key())
+                        .and_modify(|stored| *stored = (*stored).max(next))
+                        .or_insert(next);
+                }
+            }
+        }
+    }
+
+    /// Registration atomically seeds a counter exactly for identified tables.
+    /// The supported layout and catalog have already been admitted here.
+    fn registered_keying(
+        storage: &::memory::Memory,
+        identity: &FamilyIdentity,
+    ) -> Result<FamilyKeying> {
+        let counter = storage.read(|transaction| {
+            IDENTIFIED_COUNTERS.get(transaction, identity.identified_counter_key())
+        })?;
+        Ok(match counter {
+            Some(_) => FamilyKeying::Identified,
+            None => FamilyKeying::Domain,
+        })
+    }
+
     pub(crate) fn family_registration_state(
         &self,
         identity: &FamilyIdentity,
+        keying: FamilyKeying,
     ) -> Result<FamilyRegistration> {
-        self.catalog.registration_state(identity)
+        let registration = self.catalog.registration_state(identity);
+        if matches!(
+            registration,
+            Ok(FamilyRegistration::Existing) | Err(Error::FamilyIdentityMismatch { .. })
+        ) {
+            Self::registered_keying(&self.storage, identity)?
+                .validate(keying, identity.table_name())?;
+        }
+        registration
     }
 
     pub(crate) fn registered_family(&self, name: &TableName) -> Result<FamilyIdentity> {

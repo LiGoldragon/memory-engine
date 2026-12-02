@@ -1,5 +1,9 @@
 # Upgrades
 
+## 0.20.1 — Preserve identified allocation through import and registration
+
+Import carries each family’s next identifier through the checkpoint **and its log suffix**, including identifiers subsequently retracted. Opening or registering an existing family under the other key type now returns `FamilyKeyingMismatch` before the engine writes. Repeating the same declaration remains valid. No file format or Signal changes.
+
 ## 0.20.0 — A sema store is upgraded on open
 
 `Engine::open` (and `open_recovering`) now converts a store sema-engine

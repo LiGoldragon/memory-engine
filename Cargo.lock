@@ -208,7 +208,7 @@ dependencies = [
 
 [[package]]
 name = "memory-engine"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "blake3",
  "memory",

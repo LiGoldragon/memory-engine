@@ -20,6 +20,13 @@ pub enum Error {
     #[error("table is already registered: {table}")]
     TableAlreadyRegistered { table: String },
 
+    #[error("table {table} has {stored:?} keying, not the declared {declared:?}")]
+    FamilyKeyingMismatch {
+        table: String,
+        stored: crate::FamilyKeying,
+        declared: crate::FamilyKeying,
+    },
+
     #[error("table {table} is registered as {stored}, not as the declared {declared}")]
     FamilyIdentityMismatch {
         table: String,

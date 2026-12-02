@@ -92,6 +92,20 @@ pub enum FamilyKeying {
     Identified,
 }
 
+impl FamilyKeying {
+    pub(crate) fn validate(self, declared: Self, table: &str) -> crate::Result<()> {
+        if self == declared {
+            Ok(())
+        } else {
+            Err(crate::Error::FamilyKeyingMismatch {
+                table: table.to_owned(),
+                stored: self,
+                declared,
+            })
+        }
+    }
+}
+
 /// One record family as an open declares it: the identity it registers
 /// under, how its rows are keyed, and the schema hashes of the predecessor
 /// definitions it upgrades from (a stored predecessor is left for
