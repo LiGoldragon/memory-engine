@@ -7,6 +7,15 @@ use crate::{
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error("export destination already exists: {path}")]
+    ExportDestinationExists { path: String },
+    #[error("export filesystem operation failed at {path}: {source}")]
+    ExportDestinationIo {
+        path: String,
+        #[source]
+        source: std::io::Error,
+    },
+
     #[error("sema: {0}")]
     Sema(sema::Error),
 

@@ -1,6 +1,6 @@
 [package]
 name         = "sema-engine"
-version      = "0.19.1"
+version      = "0.19.3"
 edition      = "2024"
 rust-version = "1.89"
 license      = "MIT OR Apache-2.0"
@@ -15,9 +15,10 @@ path = "src/lib.rs"
 [dependencies]
 blake3 = "1"
 rkyv = { version = "0.8", default-features = false, features = ["std", "bytecheck", "little_endian", "pointer_width_32", "unaligned"] }
-sema = { git = "https://github.com/LiGoldragon/memory.git", rev = "712a4a9177e71dc2b397cf4e5a5c65b4fa3c0ec8" }
+sema = { path = "../memory" }
 signal-sema = { git = "https://github.com/LiGoldragon/signal-sema.git", rev = "4f3a24e6677ab9d200672851016c4c760c1e36e8", default-features = false }
 thiserror = "2"
+tempfile = "3"
 
 [dev-dependencies]
 core-ethos = { git = "https://github.com/LiGoldragon/core-ethos.git", rev = "43b48c779c54ee9f05cbcc111d5d88074b162461" }
@@ -28,9 +29,11 @@ schema-rust = { git = "https://github.com/LiGoldragon/schema-rust.git", rev = "6
 sema-translator = { git = "https://github.com/LiGoldragon/sema-translator.git", rev = "287fbd728a05b1a6be1dc8a28bcf3ca06d9916b3", default-features = false }
 signal-sema-translator = { git = "https://github.com/LiGoldragon/signal-sema-translator.git", rev = "3f41813dd63904c7e2b3da4382eff64ed1bf12fe" }
 structural-codec = { git = "https://github.com/LiGoldragon/structural-codec.git", rev = "879d76f91facedd6d5cbca79e282260e1beb9478" }
-tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"
 unused = { level = "warn", priority = -1 }
 dead_code = { level = "warn", priority = -1 }
+
+[patch."https://github.com/LiGoldragon/memory.git"]
+sema = { path = "../memory" }

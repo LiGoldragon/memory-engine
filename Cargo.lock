@@ -416,9 +416,9 @@ dependencies = [
 
 [[package]]
 name = "redb"
-version = "4.1.0"
+version = "4.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e925444704b5f17d32bf42f5b6e2df050bceebc3dcd6e71cc73dafe8092e839"
+checksum = "fb338a6c67830a61bed824b78c2bb034ab1ff401a20616bd7957524f4fdc2f22"
 dependencies = [
  "libc",
 ]
@@ -515,8 +515,7 @@ dependencies = [
 
 [[package]]
 name = "sema"
-version = "0.1.2"
-source = "git+https://github.com/LiGoldragon/memory.git?rev=712a4a9177e71dc2b397cf4e5a5c65b4fa3c0ec8#712a4a9177e71dc2b397cf4e5a5c65b4fa3c0ec8"
+version = "0.1.4"
 dependencies = [
  "redb",
  "rkyv",
@@ -525,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "sema-engine"
-version = "0.19.1"
+version = "0.19.3"
 dependencies = [
  "blake3",
  "core-ethos",

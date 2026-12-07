@@ -1,3 +1,4 @@
+use sema::CopiesSnapshotTables;
 use std::path::Path;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -87,6 +88,7 @@ const COMPACTION_INTENT_KEY: &str = "pending";
 
 pub struct Engine {
     pub(crate) storage: sema::Sema,
+    schema: sema::Schema,
     pub(crate) catalog: Catalog,
     pub(crate) subscriptions: SubscriptionRegistry,
     pub(crate) versioning_policy: Option<VersioningPolicy>,
@@ -185,6 +187,7 @@ impl Engine {
         )?;
         Ok(Self {
             storage,
+            schema: *request.schema(),
             catalog,
             subscriptions: SubscriptionRegistry::new(),
             versioning_policy: request.versioning_policy().cloned(),
@@ -1483,6 +1486,45 @@ impl Engine {
             return Ok(session.engaged_commit_sequence());
         }
         self.committed_commit_sequence()
+    }
+
+    /// Publish an independently openable copy of one committed read point.
+    pub fn export(&self, destination: &Path) -> Result<SnapshotIdentifier> {
+        let io = |source: std::io::Error| {
+            if source.kind() == std::io::ErrorKind::AlreadyExists {
+                Error::ExportDestinationExists {
+                    path: destination.display().to_string(),
+                }
+            } else {
+                Error::ExportDestinationIo {
+                    path: destination.display().to_string(),
+                    source,
+                }
+            }
+        };
+        let (Some(parent), Some(name)) = (destination.parent(), destination.file_name()) else {
+            return Err(io(std::io::ErrorKind::InvalidInput.into()));
+        };
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let stage = tempfile::TempDir::new_in(parent).map_err(&io)?;
+        let path = stage.path().join(name);
+        let target = sema::Sema::open_with_schema(&path, &self.schema)?;
+        let snapshot = self.storage.read(|source| {
+            target.write(|write| {
+                source.copy_tables_to(write)?;
+                Ok(COUNTERS
+                    .get(source, LATEST_SNAPSHOT_KEY)?
+                    .map(SnapshotIdentifier::new)
+                    .unwrap_or_else(SnapshotIdentifier::genesis))
+            })
+        })?;
+        drop(target);
+        std::fs::hard_link(path, destination).map_err(io)?;
+        Ok(snapshot)
     }
 
     pub fn current_database_marker(&self) -> Result<crate::DatabaseMarker> {
