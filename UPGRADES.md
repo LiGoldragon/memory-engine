@@ -1,5 +1,12 @@
 # Upgrades
 
+## 0.19.4 — the storage kernel is a git dependency again
+
+`sema` resolves through the authoritative `LiGoldragon/memory` repository at
+revision `a63c381d3f400d06d9f3ed6908c33497a1161cfe` (sema 0.1.4) in place of
+the sibling path `../memory`, so a dependent can take this repository as a git
+dependency. The engine's behaviour is unchanged.
+
 ## 0.19.1 — bounded first-N key-range reads
 
 `QueryPlan::first_in_key_range` creates a distinct `BoundedKeyRangePlan`,

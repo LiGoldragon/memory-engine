@@ -1,6 +1,6 @@
 [package]
 name         = "sema-engine"
-version      = "0.19.3"
+version      = "0.19.4"
 edition      = "2024"
 rust-version = "1.89"
 license      = "MIT OR Apache-2.0"
@@ -15,7 +15,7 @@ path = "src/lib.rs"
 [dependencies]
 blake3 = "1"
 rkyv = { version = "0.8", default-features = false, features = ["std", "bytecheck", "little_endian", "pointer_width_32", "unaligned"] }
-sema = { path = "../memory" }
+sema = { git = "https://github.com/LiGoldragon/memory.git", rev = "a63c381d3f400d06d9f3ed6908c33497a1161cfe" }
 signal-sema = { git = "https://github.com/LiGoldragon/signal-sema.git", rev = "4f3a24e6677ab9d200672851016c4c760c1e36e8", default-features = false }
 thiserror = "2"
 tempfile = "3"
@@ -34,6 +34,3 @@ structural-codec = { git = "https://github.com/LiGoldragon/structural-codec.git"
 unsafe_code = "forbid"
 unused = { level = "warn", priority = -1 }
 dead_code = { level = "warn", priority = -1 }
-
-[patch."https://github.com/LiGoldragon/memory.git"]
-sema = { path = "../memory" }

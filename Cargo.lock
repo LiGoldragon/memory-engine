@@ -516,6 +516,7 @@ dependencies = [
 [[package]]
 name = "sema"
 version = "0.1.4"
+source = "git+https://github.com/LiGoldragon/memory.git?rev=a63c381d3f400d06d9f3ed6908c33497a1161cfe#a63c381d3f400d06d9f3ed6908c33497a1161cfe"
 dependencies = [
  "redb",
  "rkyv",
@@ -524,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "sema-engine"
-version = "0.19.3"
+version = "0.19.4"
 dependencies = [
  "blake3",
  "core-ethos",
