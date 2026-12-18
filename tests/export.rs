@@ -4,9 +4,10 @@ use std::thread;
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use sema::{CopiesSnapshotTables, Schema, SchemaVersion, Sema, Table};
 use sema_engine::{
-    Assertion, Engine, EngineOpen, EngineRecord, Error, FamilyName, IdentifiedAssertion,
-    IdentifiedTableDescriptor, RecordKey, SchemaHash, SnapshotIdentifier, TableDescriptor,
-    TableName,
+    Assertion, DatabaseMarker, Engine, EngineOpen, EngineRecord, Error, FamilyName,
+    IdentifiedAssertion, IdentifiedTableDescriptor, MemoryDefinition, MemoryVersion,
+    OpensFinalizedImage, QueryPlan, RecordKey, SchemaHash, SnapshotIdentifier, TableDescriptor,
+    TableName, TableReference,
 };
 use tempfile::TempDir;
 
@@ -32,6 +33,16 @@ impl EngineRecord for ExportRecord {
     }
 }
 
+impl MemoryDefinition for ExportRecord {
+    fn memory_version() -> MemoryVersion {
+        MemoryVersion::new(1)
+    }
+
+    fn schema_hash() -> SchemaHash {
+        SchemaHash::for_label("export-record-v1")
+    }
+}
+
 fn domain_descriptor() -> TableDescriptor<ExportRecord> {
     TableDescriptor::new(
         TableName::new("export_domain"),
@@ -46,6 +57,154 @@ fn identified_descriptor() -> IdentifiedTableDescriptor<ExportRecord> {
         FamilyName::new("export-identified"),
         SchemaHash::for_label("export-identified-v1"),
     )
+}
+
+fn handoff_descriptor() -> TableDescriptor<ExportRecord> {
+    TableDescriptor::new(
+        TableName::new("handoffs"),
+        FamilyName::new("handoffs"),
+        ExportRecord::schema_hash(),
+    )
+}
+
+#[test]
+fn finalized_export_first_commits_the_handoff_with_its_catalog_and_log() {
+    let directory = TempDir::new().unwrap();
+    let source_path = directory.path().join("source.sema");
+    let export_path = directory.path().join("final.sema");
+    let schema = SchemaVersion::new(1);
+    let mut source = Engine::open(EngineOpen::new(&source_path, schema)).unwrap();
+    let table = source.register_table(domain_descriptor()).unwrap();
+    let source_row = ExportRecord::new("old", "retained");
+    source
+        .assert(Assertion::new(table, source_row.clone()))
+        .unwrap();
+    let cut = source.current_database_marker().unwrap();
+    let prefix = source.commit_log().unwrap();
+    assert_eq!(source.export(&export_path).unwrap(), cut.snapshot());
+
+    let handoff = handoff_descriptor();
+    let handoff_table = TableReference::<ExportRecord>::new(*handoff.name());
+    let mark = ExportRecord::new("take-b", "authority");
+    let (taken, receipt) = Engine::open_finalized_and_record(
+        EngineOpen::new(&export_path, schema).with_family(&domain_descriptor()),
+        cut,
+        handoff,
+        mark.clone(),
+    )
+    .unwrap();
+    assert_eq!(receipt.commit_sequence(), cut.commit_sequence().next());
+    assert_eq!(receipt.snapshot(), cut.snapshot().next());
+    assert_eq!(receipt.operation_count(), 1);
+    assert_eq!(
+        taken
+            .match_records(QueryPlan::all(table))
+            .unwrap()
+            .records(),
+        &[source_row]
+    );
+    let log = taken.commit_log().unwrap();
+    assert_eq!(&log[..prefix.len()], prefix.as_slice());
+    assert_eq!(log.len(), prefix.len() + 1);
+    let take = log.last().unwrap();
+    assert_eq!(take.snapshot(), receipt.snapshot());
+    assert_eq!(
+        take.operations().head().table_name(),
+        handoff_table.name().as_str()
+    );
+    assert_eq!(
+        taken
+            .match_records(QueryPlan::all(handoff_table))
+            .unwrap()
+            .records(),
+        std::slice::from_ref(&mark)
+    );
+    assert_eq!(source.current_database_marker().unwrap(), cut);
+    assert!(
+        Engine::open(EngineOpen::new(&export_path, schema)).is_err(),
+        "Take retains the exclusive writer"
+    );
+    drop(taken);
+
+    let reopened = Engine::open(EngineOpen::new(&export_path, schema)).unwrap();
+    assert_eq!(reopened.commit_log().unwrap(), log);
+    assert_eq!(
+        reopened
+            .match_records(QueryPlan::all(handoff_table))
+            .unwrap()
+            .records(),
+        std::slice::from_ref(&mark)
+    );
+    let next_export = directory.path().join("next.sema");
+    let newer_cut = reopened.current_database_marker().unwrap();
+    reopened.export(&next_export).unwrap();
+    let next = ExportRecord::new("take-c", "authority");
+    let (third, third_receipt) = Engine::open_finalized_and_record(
+        EngineOpen::new(&next_export, schema),
+        newer_cut,
+        handoff_descriptor(),
+        next.clone(),
+    )
+    .unwrap();
+    assert_eq!(third_receipt.snapshot(), newer_cut.snapshot().next());
+    assert_eq!(
+        third
+            .match_records(QueryPlan::all(handoff_table))
+            .unwrap()
+            .records(),
+        &[mark, next]
+    );
+}
+
+#[test]
+fn refused_finalized_open_does_not_create_or_register_anything() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("source.sema");
+    let schema = SchemaVersion::new(1);
+    let request = || EngineOpen::new(&path, schema);
+    let mark = || ExportRecord::new("take", "never");
+    assert!(
+        Engine::open_finalized_and_record(
+            request(),
+            DatabaseMarker::genesis(),
+            handoff_descriptor(),
+            mark()
+        )
+        .is_err()
+    );
+    assert!(!path.exists());
+
+    let mut source = Engine::open(request()).unwrap();
+    let domain = source.register_table(domain_descriptor()).unwrap();
+    source
+        .assert(Assertion::new(
+            domain,
+            ExportRecord::new("row", "unchanged"),
+        ))
+        .unwrap();
+    let cut = source.current_database_marker().unwrap();
+    let log = source.commit_log().unwrap();
+    let tables = source.list_tables();
+    drop(source);
+
+    assert!(matches!(
+        Engine::open_finalized_and_record(
+            request(), DatabaseMarker::genesis(), handoff_descriptor(), mark()
+        ),
+        Err(Error::FinalizedImageMarkerMismatch { found, .. }) if found == cut
+    ));
+    assert!(matches!(
+        Engine::open_finalized_and_record(
+            request().with_family(&handoff_descriptor()),
+            cut,
+            handoff_descriptor(),
+            mark()
+        ),
+        Err(Error::TableNotRegistered { .. })
+    ));
+    let reopened = Engine::open(request()).unwrap();
+    assert_eq!(reopened.list_tables(), tables);
+    assert_eq!(reopened.commit_log().unwrap(), log);
 }
 
 #[test]

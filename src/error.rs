@@ -1,8 +1,8 @@
 use thiserror::Error;
 
 use crate::{
-    CheckpointDigest, CommitSequence, CompactionPhase, EntryDigest, SegmentDigest, StoreSchemaHash,
-    ViewDigest,
+    CheckpointDigest, CommitSequence, CompactionPhase, DatabaseMarker, EntryDigest, SegmentDigest,
+    StoreSchemaHash, ViewDigest,
 };
 
 #[derive(Debug, Error)]
@@ -25,6 +25,15 @@ pub enum Error {
          checkpoint import or versioned replay"
     )]
     StorageLayoutMismatch { stored: u64, expected: u64 },
+
+    #[error("finalized image is at {found:?}, not the expected committed marker {expected:?}")]
+    FinalizedImageMarkerMismatch {
+        expected: DatabaseMarker,
+        found: DatabaseMarker,
+    },
+
+    #[error("finalized image does not already hold the requested versioning policy")]
+    FinalizedImagePolicyUndeclared,
 
     #[error("table is already registered: {table}")]
     TableAlreadyRegistered { table: String },

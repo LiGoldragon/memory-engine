@@ -189,7 +189,7 @@ fn sema_engine_depends_on_storage_kernel_and_signal_sema_by_git() {
     let cargo = fixture.cargo_toml();
 
     assert!(cargo.contains("https://github.com/LiGoldragon/memory.git"));
-    assert!(cargo.contains("rev = \"a63c381d3f400d06d9f3ed6908c33497a1161cfe\""));
+    assert!(cargo.contains("rev = \"e6999cbc1911f0d4c03d070099367f620dfa42a1\""));
     assert!(cargo.contains("https://github.com/LiGoldragon/signal-sema.git"));
     assert!(!cargo.contains("path = \"../sema\""));
     assert!(!cargo.contains("path = \"../signal-sema\""));

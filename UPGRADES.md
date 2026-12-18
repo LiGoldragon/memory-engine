@@ -1,5 +1,20 @@
 # Upgrades
 
+## 0.19.5 — the first commit on a finalized image
+
+`OpensFinalizedImage::open_finalized_and_record` takes the existing
+image's exclusive writer handle without creating, upgrading, recovering or
+seeding the image. It validates its current layout, already-declared policy
+and requested families, and expected committed marker. The caller establishes
+finality; the marker alone is not evidence that a source service is sealed.
+
+The caller's typed record, its catalog entry if needed, and the log and
+counters land in one first engine transaction. The call yields the open engine
+and its receipt together; no history maintenance precedes the receipt.
+Ordinary opens and ordinary write paths retain their existing behavior.
+The matching storage kernel is sema 0.1.5 at
+`e6999cbc1911f0d4c03d070099367f620dfa42a1`.
+
 ## 0.19.4 — the storage kernel is a git dependency again
 
 `sema` resolves through the authoritative `LiGoldragon/memory` repository at

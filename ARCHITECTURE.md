@@ -77,7 +77,10 @@ sections that follow realize it.
 - `sema-engine` does not depend on NOTA.
 - `sema-engine` does not depend on `signal-persona-*` contract crates.
 - `Engine` owns a `sema::Sema` handle.
-- `Engine` opens storage through `Sema::open_with_schema`.
+- Ordinary `Engine` opens use `Sema::open_with_schema`. The finalized-image
+  open uses `Sema::open_finalized` to hold the clean existing image's writer
+  handle without a storage commit; the required typed assertion and its
+  log entry are the first engine transaction.
 - `Engine` is a single-owner handle. Snapshot allocation and prevalidation
   read transactions sit outside the write transaction, so concurrent
   callers on the same `Engine` can race the commit log. Component daemons

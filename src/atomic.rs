@@ -306,6 +306,15 @@ impl Engine {
     /// Preflight and materialize a heterogeneous group in one SEMA transaction.
     /// Deltas are delivered only after that transaction commits.
     pub fn commit_atomic(&self, commit: AtomicCommit) -> Result<AtomicCommitReceipt> {
+        let receipt = self.commit_atomic_before_maintenance(commit)?;
+        self.maintain_versioned_history()?;
+        Ok(receipt)
+    }
+
+    pub(crate) fn commit_atomic_before_maintenance(
+        &self,
+        commit: AtomicCommit,
+    ) -> Result<AtomicCommitReceipt> {
         let _write_guard = self.write_guard();
         if commit.writes.is_empty() {
             return Err(Error::EmptyAtomicCommit);
@@ -360,10 +369,11 @@ impl Engine {
         for item in &prepared {
             item.delta.announce(self, snapshot);
         }
-        let receipt = AtomicCommitReceipt::new(commit_sequence, snapshot, prepared.len());
-        drop(_write_guard);
-        self.maintain_versioned_history()?;
-        Ok(receipt)
+        Ok(AtomicCommitReceipt::new(
+            commit_sequence,
+            snapshot,
+            prepared.len(),
+        ))
     }
 }
 
@@ -784,6 +794,15 @@ impl Engine {
         &mut self,
         evolution: AtomicEvolution,
     ) -> Result<AtomicCommitReceipt> {
+        let receipt = self.commit_evolution_before_maintenance(evolution)?;
+        self.maintain_versioned_history()?;
+        Ok(receipt)
+    }
+
+    pub(crate) fn commit_evolution_before_maintenance(
+        &mut self,
+        evolution: AtomicEvolution,
+    ) -> Result<AtomicCommitReceipt> {
         if evolution.families.is_empty() {
             return Err(Error::EmptyAtomicCommit);
         }
@@ -894,7 +913,6 @@ impl Engine {
         for write in &prepared_writes {
             write.delta.announce(self, snapshot);
         }
-        self.maintain_versioned_history()?;
         Ok(AtomicCommitReceipt::new(
             commit_sequence,
             snapshot,

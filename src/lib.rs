@@ -42,7 +42,7 @@ pub use checkpoint::{
     PortableCheckpoint, SegmentDigest, SegmentReference,
 };
 pub use compaction::{CompactionFault, CompactionIntent, CompactionPhase};
-pub use engine::{Engine, StorageReader};
+pub use engine::{Engine, OpensFinalizedImage, StorageReader};
 pub use error::{Error, Result};
 pub use fold::{FamilyDirectory, RebuildReceipt, RowMaterializer, ViewDigest, ViewRow};
 pub use import::{ImportReceipt, ImportSession};

@@ -119,6 +119,94 @@ pub struct Engine {
     pub(crate) upgrade_fault: std::sync::Mutex<Option<crate::UpgradeFault>>,
 }
 
+/// Opens an already finalized image without creating, seeding, repairing or
+/// replaying it. The supplied assertion is the first durable engine commit.
+pub trait OpensFinalizedImage: Sized {
+    /// The owner establishes finality before calling; the marker checks that
+    /// the image acquired here is still at the expected committed read point.
+    /// It is not an attestation that another service has stopped writing.
+    /// The returned engine still holds the same exclusive writer handle.
+    fn open_finalized_and_record<RecordValue>(
+        request: EngineOpen,
+        expected: crate::DatabaseMarker,
+        descriptor: TableDescriptor<RecordValue>,
+        record: RecordValue,
+    ) -> Result<(Self, crate::AtomicCommitReceipt)>
+    where
+        RecordValue: crate::MemoryDefinition + EngineStoredRecord + Send + Sync + 'static,
+        <RecordValue as rkyv::Archive>::Archived: rkyv::Deserialize<RecordValue, HighDeserializer<rancor::Error>>
+            + for<'validation> CheckBytes<
+                Strategy<Validator<ArchiveValidator<'validation>, SharedValidator>, rancor::Error>,
+            >;
+}
+
+impl OpensFinalizedImage for Engine {
+    fn open_finalized_and_record<RecordValue>(
+        request: EngineOpen,
+        expected: crate::DatabaseMarker,
+        descriptor: TableDescriptor<RecordValue>,
+        record: RecordValue,
+    ) -> Result<(Self, crate::AtomicCommitReceipt)>
+    where
+        RecordValue: crate::MemoryDefinition + EngineStoredRecord + Send + Sync + 'static,
+        <RecordValue as rkyv::Archive>::Archived: rkyv::Deserialize<RecordValue, HighDeserializer<rancor::Error>>
+            + for<'validation> CheckBytes<
+                Strategy<Validator<ArchiveValidator<'validation>, SharedValidator>, rancor::Error>,
+            >,
+    {
+        let storage = sema::Sema::open_finalized(request.path(), request.schema())?;
+        let layout = storage.read(|transaction| COUNTERS.get(transaction, STORAGE_LAYOUT_KEY))?;
+        if layout != Some(STORAGE_LAYOUT) {
+            return Err(Error::StorageLayoutMismatch {
+                stored: layout.unwrap_or(LAYOUT_BEFORE_SLOT),
+                expected: STORAGE_LAYOUT,
+            });
+        }
+        if Self::validated_versioning_policy(&storage, request.versioning_policy())?.is_some() {
+            return Err(Error::FinalizedImagePolicyUndeclared);
+        }
+        let catalog = Self::read_catalog(&storage)?;
+        for declaration in request.families() {
+            if let FamilyRegistration::New(_) =
+                catalog.registration_state(declaration.identity())?
+            {
+                return Err(Error::TableNotRegistered {
+                    table: declaration.table().as_str().to_owned(),
+                });
+            }
+        }
+        let mut engine = Self::with_open_storage(storage, &request, catalog);
+        if let Some(intent) = engine.compaction_intent()? {
+            return Err(Error::CompactionRecoveryRequired {
+                phase: intent.phase(),
+            });
+        }
+        if engine.staging_plane().slot()?.is_some() {
+            return Err(Error::StagingSlotOccupied);
+        }
+        let found = engine.current_database_marker()?;
+        if found != expected {
+            return Err(Error::FinalizedImageMarkerMismatch { expected, found });
+        }
+        let receipt = match engine.family_registration_state(&descriptor.family_identity())? {
+            FamilyRegistration::Existing => {
+                let table = TableReference::new(*descriptor.name());
+                let commit = engine.begin_atomic_commit().assert(table, record);
+                engine.commit_atomic_before_maintenance(commit)?
+            }
+            FamilyRegistration::New(_) => {
+                // The receipt family is registered in the same commit as its
+                // row and log entry, never by ordinary open ahead of the row.
+                let commit = engine
+                    .begin_atomic_evolution()
+                    .register(descriptor, vec![record]);
+                engine.commit_evolution_before_maintenance(commit)?
+            }
+        };
+        Ok((engine, receipt))
+    }
+}
+
 impl Engine {
     /// Open a store only when no durable compaction recovery is pending.
     /// Call [`Engine::open_recovering`] from a supervised owner when a family
@@ -149,21 +237,7 @@ impl Engine {
         // Every validation runs before the first engine write: an open
         // that rejects a store must not mutate the store it rejects.
         let layout_plan = Self::validated_storage_layout(&storage)?;
-        let registrations = match storage.read(|transaction| CATALOG.iter(transaction)) {
-            Ok(rows) => rows
-                .into_iter()
-                .map(|(_key, registration)| registration)
-                .collect(),
-            // A catalog row that no longer decodes is a pre-family-identity
-            // registration; surface the layout break, not a byte error.
-            Err(sema::Error::RkyvDecode { table, .. }) if table == CATALOG.name() => {
-                return Err(Error::StorageLayoutMismatch {
-                    stored: LAYOUT_BEFORE_SLOT,
-                    expected: STORAGE_LAYOUT,
-                });
-            }
-            Err(other) => return Err(other.into()),
-        };
+        let mut catalog = Self::read_catalog(&storage)?;
         // Every validation — layout, versioning policy, declared families —
         // reads only. Their writes then land in one transaction: a virgin
         // store gets its layout slot stamped, an older versioned store its
@@ -171,7 +245,6 @@ impl Engine {
         // policy row, and the declared families new to the catalog their
         // rows. Open is single-threaded, so this is the only writer.
         let policy = Self::validated_versioning_policy(&storage, request.versioning_policy())?;
-        let mut catalog = Catalog::new(registrations);
         let mut declared = Vec::new();
         for declaration in request.families() {
             if let Some(registration) = catalog.admit(declaration)? {
@@ -185,7 +258,30 @@ impl Engine {
             &declared,
             request.fault(),
         )?;
-        Ok(Self {
+        Ok(Self::with_open_storage(storage, &request, catalog))
+    }
+
+    fn read_catalog(storage: &sema::Sema) -> Result<Catalog> {
+        match storage.read(|transaction| CATALOG.iter(transaction)) {
+            Ok(rows) => Ok(Catalog::new(
+                rows.into_iter()
+                    .map(|(_key, registration)| registration)
+                    .collect(),
+            )),
+            // A catalog row that no longer decodes is a pre-family-identity
+            // registration; surface the layout break, not a byte error.
+            Err(sema::Error::RkyvDecode { table, .. }) if table == CATALOG.name() => {
+                Err(Error::StorageLayoutMismatch {
+                    stored: LAYOUT_BEFORE_SLOT,
+                    expected: STORAGE_LAYOUT,
+                })
+            }
+            Err(other) => Err(other.into()),
+        }
+    }
+
+    fn with_open_storage(storage: sema::Sema, request: &EngineOpen, catalog: Catalog) -> Self {
+        Self {
             storage,
             schema: *request.schema(),
             catalog,
@@ -195,7 +291,7 @@ impl Engine {
             staging: std::sync::Mutex::new(None),
             compaction_fault: std::sync::Mutex::new(None),
             upgrade_fault: std::sync::Mutex::new(None),
-        })
+        }
     }
 
     pub fn register_table<RecordValue>(
