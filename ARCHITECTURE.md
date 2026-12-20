@@ -79,8 +79,8 @@ sections that follow realize it.
 - `Engine` owns a `sema::Sema` handle.
 - Ordinary `Engine` opens use `Sema::open_with_schema`. The finalized-image
   open uses `Sema::open_finalized` to hold the clean existing image's writer
-  handle without a storage commit; the required typed assertion and its
-  log entry are the first engine transaction.
+  handle without a storage commit. The caller may build its first
+  transaction under that handle, or use the single-assertion convenience.
 - `Engine` is a single-owner handle. Snapshot allocation and prevalidation
   read transactions sit outside the write transaction, so concurrent
   callers on the same `Engine` can race the commit log. Component daemons

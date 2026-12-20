@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "sema-engine"
-version = "0.19.5"
+version = "0.19.6"
 dependencies = [
  "blake3",
  "core-ethos",

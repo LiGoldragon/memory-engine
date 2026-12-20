@@ -208,6 +208,69 @@ fn refused_finalized_open_does_not_create_or_register_anything() {
 }
 
 #[test]
+fn finalized_writer_does_not_commit_until_the_callers_atomic_plan() {
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("source.sema");
+    let schema = SchemaVersion::new(1);
+    let request = || {
+        EngineOpen::new(&path, schema)
+            .with_family(&domain_descriptor())
+            .with_family(&handoff_descriptor())
+    };
+    let mut old = Engine::open(request()).unwrap();
+    let routes = old.register_table(domain_descriptor()).unwrap();
+    let takes = old.register_table(handoff_descriptor()).unwrap();
+    old.assert(Assertion::new(routes, ExportRecord::new("peer", "old")))
+        .unwrap();
+    let cut = old.current_database_marker().unwrap();
+    let before = old.commit_log().unwrap();
+    drop(old);
+
+    let writer = Engine::open_finalized(request(), cut).unwrap();
+    assert_eq!(writer.current_database_marker().unwrap(), cut);
+    assert_eq!(writer.commit_log().unwrap(), before);
+    assert!(Engine::open_finalized(request(), cut).is_err());
+
+    let route = ExportRecord::new("peer", "new");
+    let take = ExportRecord::new("take", "new");
+    let receipt = writer
+        .commit_atomic(
+            writer
+                .begin_atomic_commit()
+                .assert(takes, take.clone())
+                .mutate(routes, route.clone()),
+        )
+        .unwrap();
+    assert_eq!(receipt.commit_sequence(), cut.commit_sequence().next());
+    assert_eq!(receipt.snapshot(), cut.snapshot().next());
+    assert_eq!(receipt.operation_count(), 2);
+    let after = writer.commit_log().unwrap();
+    assert_eq!(after.len(), before.len() + 1);
+    assert_eq!(&after[..before.len()], before.as_slice());
+    drop(writer);
+
+    let reopened = Engine::open_finalized(
+        request(),
+        DatabaseMarker::new(receipt.commit_sequence(), receipt.snapshot()),
+    )
+    .unwrap();
+    assert_eq!(
+        reopened
+            .match_records(QueryPlan::all(routes))
+            .unwrap()
+            .records(),
+        &[route]
+    );
+    assert_eq!(
+        reopened
+            .match_records(QueryPlan::all(takes))
+            .unwrap()
+            .records(),
+        &[take]
+    );
+}
+
+#[test]
 fn export_copies_mixed_physical_types_and_refuses_destination_collision() {
     let directory = TempDir::new().expect("temporary directory");
     let source_path = directory.path().join("source.sema");

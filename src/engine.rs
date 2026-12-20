@@ -120,12 +120,16 @@ pub struct Engine {
 }
 
 /// Opens an already finalized image without creating, seeding, repairing or
-/// replaying it. The supplied assertion is the first durable engine commit.
+/// replaying it.
 pub trait OpensFinalizedImage: Sized {
     /// The owner establishes finality before calling; the marker checks that
     /// the image acquired here is still at the expected committed read point.
     /// It is not an attestation that another service has stopped writing.
     /// The returned engine still holds the same exclusive writer handle.
+    fn open_finalized(request: EngineOpen, expected: crate::DatabaseMarker) -> Result<Self>;
+
+    /// Open the same finalized writer and make a typed assertion its
+    /// first durable engine commit.
     fn open_finalized_and_record<RecordValue>(
         request: EngineOpen,
         expected: crate::DatabaseMarker,
@@ -141,19 +145,7 @@ pub trait OpensFinalizedImage: Sized {
 }
 
 impl OpensFinalizedImage for Engine {
-    fn open_finalized_and_record<RecordValue>(
-        request: EngineOpen,
-        expected: crate::DatabaseMarker,
-        descriptor: TableDescriptor<RecordValue>,
-        record: RecordValue,
-    ) -> Result<(Self, crate::AtomicCommitReceipt)>
-    where
-        RecordValue: crate::MemoryDefinition + EngineStoredRecord + Send + Sync + 'static,
-        <RecordValue as rkyv::Archive>::Archived: rkyv::Deserialize<RecordValue, HighDeserializer<rancor::Error>>
-            + for<'validation> CheckBytes<
-                Strategy<Validator<ArchiveValidator<'validation>, SharedValidator>, rancor::Error>,
-            >,
-    {
+    fn open_finalized(request: EngineOpen, expected: crate::DatabaseMarker) -> Result<Self> {
         let storage = sema::Sema::open_finalized(request.path(), request.schema())?;
         let layout = storage.read(|transaction| COUNTERS.get(transaction, STORAGE_LAYOUT_KEY))?;
         if layout != Some(STORAGE_LAYOUT) {
@@ -175,7 +167,7 @@ impl OpensFinalizedImage for Engine {
                 });
             }
         }
-        let mut engine = Self::with_open_storage(storage, &request, catalog);
+        let engine = Self::with_open_storage(storage, &request, catalog);
         if let Some(intent) = engine.compaction_intent()? {
             return Err(Error::CompactionRecoveryRequired {
                 phase: intent.phase(),
@@ -188,6 +180,23 @@ impl OpensFinalizedImage for Engine {
         if found != expected {
             return Err(Error::FinalizedImageMarkerMismatch { expected, found });
         }
+        Ok(engine)
+    }
+
+    fn open_finalized_and_record<RecordValue>(
+        request: EngineOpen,
+        expected: crate::DatabaseMarker,
+        descriptor: TableDescriptor<RecordValue>,
+        record: RecordValue,
+    ) -> Result<(Self, crate::AtomicCommitReceipt)>
+    where
+        RecordValue: crate::MemoryDefinition + EngineStoredRecord + Send + Sync + 'static,
+        <RecordValue as rkyv::Archive>::Archived: rkyv::Deserialize<RecordValue, HighDeserializer<rancor::Error>>
+            + for<'validation> CheckBytes<
+                Strategy<Validator<ArchiveValidator<'validation>, SharedValidator>, rancor::Error>,
+            >,
+    {
+        let mut engine = Self::open_finalized(request, expected)?;
         let receipt = match engine.family_registration_state(&descriptor.family_identity())? {
             FamilyRegistration::Existing => {
                 let table = TableReference::new(*descriptor.name());

@@ -1,5 +1,12 @@
 # Upgrades
 
+## 0.19.6 — hold an audited finalized writer without a commit
+
+`OpensFinalizedImage::open_finalized` acquires and validates the exclusive
+writer at the expected marker without a storage commit. The caller retains
+that writer while it prepares its first transaction. The existing
+`open_finalized_and_record` convenience uses the same acquisition.
+
 ## 0.19.5 — the first commit on a finalized image
 
 `OpensFinalizedImage::open_finalized_and_record` takes the existing
